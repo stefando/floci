@@ -39,6 +39,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -1407,6 +1408,18 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 key -> key.startsWith(resourcePolicyKeyPrefix(region)));
         policies.sort(Comparator.comparing(ResourcePolicy::getPolicyName));
         return policies;
+    }
+
+    /**
+     * The documents of the resource policies the account {@code accountId} holds in {@code region}, whichever account
+     * asks, each naming the log resources it governs; empty when it holds none.
+     */
+    public List<String> storedResourcePolicies(String accountId, String region) {
+        String prefix = resourcePolicyKeyPrefix(region);
+        List<ResourcePolicy> policies = resourcePolicyStore instanceof AccountAwareStorageBackend<ResourcePolicy> aware
+                ? aware.scanForAccount(accountId, key -> key.startsWith(prefix))
+                : resourcePolicyStore.scan(key -> key.startsWith(prefix));
+        return policies.stream().map(ResourcePolicy::getPolicyDocument).filter(Objects::nonNull).toList();
     }
 
     // ──────────────────────────── Helpers ────────────────────────────

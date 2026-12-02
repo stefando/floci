@@ -3126,6 +3126,17 @@ public class GlueService {
         return policy.getPolicyHash();
     }
 
+    /**
+     * The Data Catalog resource policy of the account {@code accountId} in {@code region}, whichever account asks,
+     * which governs the catalog and the databases, tables and functions its statements name; empty when it has none.
+     */
+    public Optional<String> storedCatalogPolicy(String accountId, String region) {
+        Optional<GluePolicy> policy = resourcePolicyStore instanceof RegionScopedStorage<GluePolicy> scoped
+                ? scoped.readInAccount(accountId, region, CATALOG_KEY)
+                : resourcePolicyStore.get(CATALOG_KEY);
+        return policy.map(GluePolicy::getPolicyInJson);
+    }
+
     public GluePolicy getResourcePolicy() {
         return resourcePolicyStore.get(CATALOG_KEY)
                 .orElseThrow(() -> new AwsException("EntityNotFoundException", "Policy not found", 400));

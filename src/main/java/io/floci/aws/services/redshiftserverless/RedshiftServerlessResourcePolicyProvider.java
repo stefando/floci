@@ -12,12 +12,14 @@ import java.util.Optional;
 /**
  * Supplies the resource policy of a Redshift Serverless snapshot to IAM policy evaluation, together with the
  * account that owns the snapshot: the one in its ARN, also when the snapshot does not exist or has no policy,
- * so a call on another account's snapshot is judged as cross-account.
+ * so a call on another account's snapshot is judged as cross-account. A namespace's policy, which authorizes the
+ * integrations made into it, is supplied as {@link ResourcePolicyProvider#attached} supplies a policy.
  */
 @ApplicationScoped
 public class RedshiftServerlessResourcePolicyProvider implements ResourcePolicyProvider {
 
     private static final String SNAPSHOT_PREFIX = "snapshot/";
+    private static final String NAMESPACE_PREFIX = "namespace/";
 
     private final RedshiftServerlessService serverless;
     private final RedshiftServerlessResourcePolicyService policies;
@@ -40,6 +42,10 @@ public class RedshiftServerlessResourcePolicyProvider implements ResourcePolicyP
         }
         AwsArnUtils.Arn arn = parsed.get();
         String target = arn.resource();
+        if (target.startsWith(NAMESPACE_PREFIX)) {
+            return ResourcePolicyProvider.attached(objectMapper, resourceArn,
+                    serverless.storedNamespacePolicy(arn.accountId(), arn.region(), resourceArn).orElse(null));
+        }
         // An ARN with an id open (a create, or a snapshot that does not exist) names no one snapshot.
         if (!target.startsWith(SNAPSHOT_PREFIX) || target.length() == SNAPSHOT_PREFIX.length()
                 || target.contains("*")) {

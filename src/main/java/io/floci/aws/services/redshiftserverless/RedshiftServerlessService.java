@@ -1125,15 +1125,20 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     private static <V> Optional<Map<String, String>> tagsIn(AccountAwareStorageBackend<V> store, String account,
                                                             String region, String arn, Function<V, String> arnOf,
                                                             Function<V, Map<String, String>> tagsOf) {
+        return heldAt(store, account, region, arn, arnOf)
+                .map(tagsOf)
+                .filter(Objects::nonNull)
+                .findFirst();
+    }
+
+    /** What {@code store} holds at {@code arn} in {@code account} and {@code region}, a legacy entry included. */
+    private static <V> Stream<V> heldAt(AccountAwareStorageBackend<V> store, String account, String region,
+                                        String arn, Function<V, String> arnOf) {
         List<V> held = new ArrayList<>(store.scanForAccount(account, key -> key.startsWith(region + "::")));
         if (account.equals(store.defaultAccountId())) {
             held.addAll(store.scanUnscopedLegacy(stored -> arn.equals(arnOf.apply(stored))));
         }
-        return held.stream()
-                .filter(stored -> arn.equals(arnOf.apply(stored)))
-                .map(tagsOf)
-                .filter(Objects::nonNull)
-                .findFirst();
+        return held.stream().filter(stored -> arn.equals(arnOf.apply(stored)));
     }
 
     /** The snapshot {@code snapshotName} of {@code accountId} in {@code region}, whoever is calling. */
@@ -1501,6 +1506,17 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         public WorkgroupTarget {
             iamRoleArns = iamRoleArns == null ? List.of() : List.copyOf(iamRoleArns);
         }
+    }
+
+    /**
+     * The resource policy of the namespace {@code arn} names, read in the account and Region the ARN names, as its
+     * tags are, whichever account asks; empty for a namespace Redshift Serverless does not hold, or one with no policy.
+     */
+    public Optional<String> storedNamespacePolicy(String account, String region, String arn) {
+        return heldAt(namespaces, account, region, arn, Namespace::getNamespaceArn)
+                .map(Namespace::getResourcePolicy)
+                .filter(Objects::nonNull)
+                .findFirst();
     }
 
     /** The namespace a namespace ARN names in the Region, empty when there is none. */

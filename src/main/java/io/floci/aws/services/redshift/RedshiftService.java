@@ -1228,6 +1228,24 @@ public class RedshiftService implements ManagedSecretRotator {
                 .filter(cluster -> clusterArn.equals(expectedArn));
     }
 
+    /**
+     * The resource policy of the cluster {@code arn} names, read in the account and Region the ARN names, as its tags
+     * are, whichever account asks; empty for another ARN, a cluster Redshift does not hold, or one with no policy.
+     */
+    public Optional<String> storedClusterPolicy(String arn) {
+        return AwsArnUtils.resourceIfArnFor(arn, "redshift")
+                .filter(resource -> resource.startsWith("cluster:"))
+                .flatMap(resource -> {
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    return AccountAwareStorageBackend.readInAccount(clusters, parsed.accountId(),
+                                    resource.substring("cluster:".length()))
+                            .filter(cluster -> clusterRegion(cluster).equals(parsed.region())
+                                    && arn.equals(AwsArnUtils.Arn.of("redshift", parsed.region(), parsed.accountId(),
+                                            resource).toString()));
+                })
+                .map(Cluster::getResourcePolicy);
+    }
+
     /** Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names. */
     public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy) {
         Optional<Cluster> cluster = findClusterByArn(clusterArn);

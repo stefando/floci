@@ -105,12 +105,22 @@ class RedshiftServerlessResourcePolicyProviderTest {
     }
 
     @Test
+    void aNamespaceComesWithItsPolicyAndNothingWithoutOne() {
+        String namespaceArn = "arn:aws:redshift-serverless:" + REGION + ":" + OWNER + ":namespace/abc";
+        when(serverless.storedNamespacePolicy(OWNER, REGION, namespaceArn)).thenReturn(Optional.of(WITHOUT_RESOURCE));
+
+        assertEquals(List.of(new ResourcePolicy(provider.withResource(WITHOUT_RESOURCE, namespaceArn), OWNER)),
+                provider.getResourcePolicies("redshift-serverless", namespaceArn));
+
+        when(serverless.storedNamespacePolicy(OWNER, REGION, namespaceArn)).thenReturn(Optional.empty());
+        assertTrue(provider.getResourcePolicies("redshift-serverless", namespaceArn).isEmpty());
+    }
+
+    @Test
     void anythingThatIsNotOneSnapshotIsLeftToOtherProviders() {
         assertTrue(provider.getResourcePolicies("redshift-serverless", "*").isEmpty());
         assertTrue(provider.getResourcePolicies("redshift-serverless",
                 "arn:aws:redshift-serverless:" + REGION + ":" + OWNER + ":snapshot/*").isEmpty());
-        assertTrue(provider.getResourcePolicies("redshift-serverless",
-                "arn:aws:redshift-serverless:" + REGION + ":" + OWNER + ":namespace/abc").isEmpty());
         assertTrue(provider.getResourcePolicies("sqs", "arn:aws:sqs:" + REGION + ":" + OWNER + ":orders").isEmpty());
     }
 }
