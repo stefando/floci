@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmPromQlCriteria;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -15,8 +17,13 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +36,9 @@ import java.util.concurrent.TimeUnit;
  * just the first transition into that state, so an action deferred by a handler (e.g. a
  * scaling policy still in cooldown) is retried on a later tick rather than dropped for as
  * long as the breach continues.
+ *
+ * <p>A PromQL alarm is evaluated instead by running its query every {@code EvaluationInterval}
+ * ({@link #evaluatePromQl}).</p>
  *
  * <p>Generic on purpose: this class has no notion of Application Auto Scaling or ECS. An
  * alarm created by hand (e.g. for a {@code StepScaling} policy, which AWS does not
@@ -48,15 +58,26 @@ public class AlarmEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AlarmEvaluator.class);
 
+    /** How often the evaluator runs. */
+    private static final long TICK_MILLIS = 10_000;
+    /** The comparison operators an Auto Scaling action reads from a query's comparison, by PromQL operator. */
+    private static final Map<String, String> COMPARISONS = Map.of(">", "GreaterThanThreshold",
+            ">=", "GreaterThanOrEqualToThreshold", "<", "LessThanThreshold", "<=", "LessThanOrEqualToThreshold");
+    /** Each comparison as it reads with its operands swapped. */
+    private static final Map<String, String> SWAPPED = Map.of(">", "<", ">=", "<=", "<", ">", "<=", ">=");
+
     private final CloudWatchMetricsService metricsService;
     private final Instance<AlarmActionHandler> handlers;
+    private final PromQlQueries queries;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
             r -> new Thread(r, "alarm-evaluator"));
 
     @Inject
-    AlarmEvaluator(CloudWatchMetricsService metricsService, @Any Instance<AlarmActionHandler> handlers) {
+    AlarmEvaluator(CloudWatchMetricsService metricsService, @Any Instance<AlarmActionHandler> handlers,
+                   PromQlQueries queries) {
         this.metricsService = metricsService;
         this.handlers = handlers;
+        this.queries = queries;
     }
 
     @PostConstruct
@@ -113,6 +134,10 @@ public class AlarmEvaluator {
      * look missing on nearly every tick even under perfectly healthy reporting.</p>
      */
     void evaluate(MetricAlarm alarm) {
+        if (alarm.promQlCriteria() != null) {
+            evaluatePromQl(alarm, Instant.now().toEpochMilli());
+            return;
+        }
         if (!isEvaluable(alarm)) {
             return;
         }
@@ -196,6 +221,117 @@ public class AlarmEvaluator {
                 dispatch(current.get(), latestValue, region);
             }
         }
+    }
+
+    /**
+     * Runs a PromQL alarm's query at {@code now} once its {@code EvaluationInterval} has passed since it last ran, to
+     * within half a tick, so an interval that is a whole number of ticks is kept. The guide's "PromQL alarms" page: the
+     * query is an instant query, and each series it returns is a breaching contributor, identified by its attributes,
+     * here its labels without the metric name, as Prometheus labels an alert. The guide's PromQL limits make the alarm
+     * {@code PARTIAL_DATA} when the query returns more than {@value PromQlQueries#MAX_SERIES} series; the model makes
+     * one that does not return a vector, or that fails, an evaluation error.
+     *
+     * <p>While the alarm is in {@code ALARM}, its Auto Scaling actions run with the value of its one series, the
+     * threshold and the operator of the comparison its query ends in: the guide's "Create an alarm using a PromQL
+     * query" says a PromQL alarm that triggers an Auto Scaling action "must return a single time series and include a
+     * comparison". An alarm whose query does neither triggers none.
+     */
+    void evaluatePromQl(MetricAlarm alarm, long now) {
+        AlarmPromQlCriteria criteria = alarm.promQlCriteria();
+        Integer interval = alarm.getEvaluationInterval();
+        if (interval == null || alarm.getRegion() == null
+                || now - alarm.getLastEvaluatedAt() < interval * 1000L - TICK_MILLIS / 2) {
+            return;
+        }
+        Map<String, SortedMap<String, String>> returned = new LinkedHashMap<>();
+        Map<String, Double> values = new HashMap<>();
+        CloudWatchMetricsService.PromQlRun run;
+        try (PromQlQueries.Result result = queries.instant(criteria.query(), now, PromQlQueries.MAX_SERIES + 1)) {
+            run = run(result.value(), returned, values);
+        } catch (PromQlException e) {
+            run = CloudWatchMetricsService.PromQlRun.failed(e.getMessage());
+        }
+        List<AlarmContributor> inAlarm = metricsService.applyPromQlRun(alarm.getAlarmName(), alarm.getRegion(),
+                criteria, alarm.getLastEvaluatedAt(), now, run);
+        if (inAlarm == null || inAlarm.size() != 1 || returned.size() != 1
+                || !values.containsKey(inAlarm.getFirst().id())) {
+            return;
+        }
+        Optional<MetricAlarm> current = metricsService.enabledMetricAlarm(alarm.getAlarmName(), alarm.getRegion());
+        MetricAlarm scaling = current.map(AlarmEvaluator::scalingView).orElse(null);
+        if (scaling != null) {
+            dispatch(scaling, values.get(inAlarm.getFirst().id()), alarm.getRegion());
+        }
+    }
+
+    /** What a query's result gives the alarm: its series by contributor id, and each one's value, in order. */
+    private static CloudWatchMetricsService.PromQlRun run(PromQlValue value, Map<String, SortedMap<String, String>> returned,
+                                                          Map<String, Double> values) {
+        if (!(value instanceof PromQlValue.Vector vector)) {
+            return CloudWatchMetricsService.PromQlRun.failed("The query must return a result of vector type.");
+        }
+        List<PromQlValue.Sample> samples = vector.samples();
+        for (PromQlValue.Sample sample : samples.subList(0, Math.min(samples.size(), PromQlQueries.MAX_SERIES))) {
+            SortedMap<String, String> attributes = new TreeMap<>(sample.labels());
+            attributes.remove(PromQlSeries.NAME);
+            String id = PromQlAlarmContributors.contributorId(attributes);
+            if (returned.putIfAbsent(id, attributes) != null) {
+                // Prometheus refuses an alerting rule's result the same way once the metric names are gone.
+                return CloudWatchMetricsService.PromQlRun.failed(
+                        "vector contains metrics with the same labelset after applying alert labels");
+            }
+            values.put(id, sample.value());
+        }
+        return new CloudWatchMetricsService.PromQlRun(returned, samples.size() > PromQlQueries.MAX_SERIES, null);
+    }
+
+    /**
+     * The alarm as its Auto Scaling actions read it: with the threshold and the operator of the comparison with a
+     * number that its query ends in, or null for a query that ends in none.
+     */
+    private static MetricAlarm scalingView(MetricAlarm alarm) {
+        PromQlExpr expr;
+        try {
+            expr = unwrapped(PromQlQueries.parse(alarm.promQlCriteria().query()));
+        } catch (PromQlException e) {
+            return null;
+        }
+        if (!(expr instanceof PromQlExpr.Binary binary) || binary.returnBool()) {
+            return null;
+        }
+        Double right = number(binary.rhs());
+        Double left = number(binary.lhs());
+        if ((right == null) == (left == null)) {
+            return null;
+        }
+        String operator = COMPARISONS.get(right != null ? binary.op() : SWAPPED.getOrDefault(binary.op(), ""));
+        if (operator == null) {
+            return null;
+        }
+        MetricAlarm view = new MetricAlarm();
+        view.setAlarmName(alarm.getAlarmName());
+        view.setAlarmArn(alarm.getAlarmArn());
+        view.setRegion(alarm.getRegion());
+        view.setAlarmActions(alarm.getAlarmActions());
+        view.setThreshold(right != null ? right : left);
+        view.setComparisonOperator(operator);
+        return view;
+    }
+
+    private static PromQlExpr unwrapped(PromQlExpr expr) {
+        return expr instanceof PromQlExpr.Paren paren ? unwrapped(paren.expr()) : expr;
+    }
+
+    /** The number an operand is, a literal in any parentheses and signs, or null for any other operand. */
+    private static Double number(PromQlExpr expr) {
+        return switch (unwrapped(expr)) {
+            case PromQlExpr.NumberLiteral literal -> literal.value();
+            case PromQlExpr.Unary unary -> {
+                Double inner = number(unary.expr());
+                yield inner == null ? null : unary.negate() ? -inner : inner;
+            }
+            default -> null;
+        };
     }
 
     /**

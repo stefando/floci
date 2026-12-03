@@ -34,6 +34,16 @@ public class MetricAlarm extends Alarm {
     private String comparisonOperator;
     private String treatMissingData = "missing";
     private String evaluateLowSampleCountPercentile;
+    /** A PromQL alarm's criteria; null for an alarm on a metric or on metric math. */
+    private AlarmEvaluationCriteria evaluationCriteria;
+    /** How often, in seconds, a PromQL alarm runs its query; null for any other alarm. */
+    private Integer evaluationInterval;
+    /** {@code PARTIAL_DATA} or {@code EVALUATION_ERROR} after an evaluation that could not see or run it all. */
+    private String evaluationState;
+    /** A PromQL alarm's contributors, pending or in {@code ALARM}, in the order its query last returned them. */
+    private List<AlarmContributor> contributors = new ArrayList<>();
+    /** When, in epoch milliseconds, a PromQL alarm last ran its query; 0 before it first does. */
+    private long lastEvaluatedAt;
 
     public String getMetricName() { return metricName; }
     public void setMetricName(String metricName) { this.metricName = metricName; }
@@ -78,5 +88,27 @@ public class MetricAlarm extends Alarm {
 
     public String getEvaluateLowSampleCountPercentile() { return evaluateLowSampleCountPercentile; }
     public void setEvaluateLowSampleCountPercentile(String percentile) { this.evaluateLowSampleCountPercentile = percentile; }
+
+    public AlarmEvaluationCriteria getEvaluationCriteria() { return evaluationCriteria; }
+    public void setEvaluationCriteria(AlarmEvaluationCriteria evaluationCriteria) { this.evaluationCriteria = evaluationCriteria; }
+
+    /** The PromQL criteria of a PromQL alarm, null for any other alarm. */
+    public AlarmPromQlCriteria promQlCriteria() {
+        return evaluationCriteria == null ? null : evaluationCriteria.promQLCriteria();
+    }
+
+    public Integer getEvaluationInterval() { return evaluationInterval; }
+    public void setEvaluationInterval(Integer evaluationInterval) { this.evaluationInterval = evaluationInterval; }
+
+    public String getEvaluationState() { return evaluationState; }
+    public void setEvaluationState(String evaluationState) { this.evaluationState = evaluationState; }
+
+    public List<AlarmContributor> getContributors() { return contributors; }
+    public void setContributors(List<AlarmContributor> contributors) {
+        this.contributors = contributors == null ? new ArrayList<>() : new ArrayList<>(contributors);
+    }
+
+    public long getLastEvaluatedAt() { return lastEvaluatedAt; }
+    public void setLastEvaluatedAt(long lastEvaluatedAt) { this.lastEvaluatedAt = lastEvaluatedAt; }
 
 }
