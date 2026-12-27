@@ -3,9 +3,7 @@
 **An experimental engine is added that keeps the items of a DynamoDB table as bytes instead of objects.**
 It is off by default, and `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE=v2` turns it on. The answers are the same.
 
-**This is a big PR, and it is one on purpose.**
-The interface alone shows no reason to exist, and the engine alone has no place to go. In small PRs, each one would ask for trust in the next.
-Here the whole idea can be judged at once: seven commits, each one builds, and most of the lines are new files behind a switch.
+**One million items in 3 GiB of memory instead of 17, three times more requests per second, and no more pauses of 10 seconds.**
 
 - **An item takes a third of the memory or less.** 250,000 items are 662 MiB of living data instead of 1,930.
 - **Bytes are small, and they compress well. Objects do neither.** Old versions and backups take four times less as plain bytes. The records of disabled streams are compressed, and take 16 times less.
@@ -122,13 +120,26 @@ The table shows a running floci, two hours each, the start is not included. 1 CP
 
 ### How does it work?
 
-An item is written once, as JSON in UTF-8, into the newest block of its table.
-The table and each index are B+ trees of positions in these blocks, and a reader keeps the version it started with, so it takes no lock.
-A deleted or replaced item leaves a hole, and blocks with many holes are emptied by later writes.
-A read copies the bytes into the answer, and builds objects only for what an expression looks at.
+**Writing**
+
+- ✓ An item is written once, as JSON, to the end of the newest block of its table.
+- ✓ The table and its indexes are B+ trees that hold positions, not objects.
+- ✓ A write becomes visible in one single step, in the table and all its indexes.
+
+**Reading**
+
+- ✓ A reader keeps the version it started with, and takes no lock. Readers never wait.
+- ✓ The stored bytes are copied straight into the answer.
+- ✓ Objects are built only for what an expression looks at.
+
+**Cleaning up**
+
+- ✓ A deleted or replaced item leaves a hole.
+- ✓ Later writes empty the blocks with many holes, a few at a time.
 
 ### How to read it?
 
+It is a big PR on purpose: the interface alone shows no reason to exist, and the engine alone has no place to go.
 Seven commits, and each one builds. The first three prepare the ground and end with the interface. The fourth is the engine, the last three save more memory.
 
 1. `fix`: streams receive the item of a `PutItem` as it is stored, with its numbers normalized. The one change of behavior.
@@ -161,8 +172,9 @@ No answer is changed, except in the first commit: a stream record of a `PutItem`
 
 ### What happens when the plug is pulled?
 
-The native image with `v2` was killed 362 times on purpose (`docker kill -s KILL`), in the middle of reads and writes from eight clients.
-It was started again each time, and the data was compared with what the clients knew.
+- ✓ The native image with `v2` was killed 362 times on purpose (`docker kill -s KILL`).
+- ✓ Each time, eight clients were in the middle of their reads and writes.
+- ✓ After each restart, the data was compared with what the clients knew.
 
 | Storage mode | Kills | What must be there after the restart | Wrong answers |
 |---|---:|---|---:|
@@ -170,16 +182,17 @@ It was started again each time, and the data was compared with what the clients 
 | `wal` | 64 | every confirmed write | **0** |
 | `hybrid` | 64 | everything except the last writes, which are saved a little later | **0** |
 
-A write that was running at the kill is there or not, but never as a broken mix.
-In all runs, 188 million requests were sent and 208 million answers compared. 109 million of the requests went to `v2`.
-No server was harmed permanently.
+- ✓ A write that was running at the kill is there or not, but never as a broken mix.
+- ✓ In all runs, 188 million requests were sent and 208 million answers compared. 109 million of the requests went to `v2`.
+- ✓ No server was harmed permanently.
 
 **One known gap: a kill can leave half a transaction.**
-It happened in `persistent` with one file per table: once in 117 kills of `main`, three times in 117 of `v1`, and not in 117 of `v2`.
-In earlier, longer runs with older code it was seen in `wal` too: once in 1,026 kills with `v2` and once in 172 with `v1`.
-The code that saves a transaction is the one of `main`, and it is not changed here.
 
-A power cut of the whole machine is not covered: the kill ends floci, and the operating system lives on.
+- It is not new: the code that saves a transaction is the one of `main`, and it is not changed here.
+- In `persistent` with one file per table, it happened once in 117 kills of `main`, three times in 117 of `v1`, and not in 117 of `v2`.
+- In `wal`, it was seen in earlier, longer runs with older code: once in 1,026 kills with `v2`, and once in 172 with `v1`.
+
+**Not covered: a power cut of the whole machine.** The kill ends floci, and the operating system lives on.
 
 ### How to repeat the memory numbers?
 
