@@ -12,13 +12,21 @@ It is off by default, and `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE=v2` turns it on
 
 ## How was it measured?
 
-**With a stress test of four hours, on five servers at the same time.** `main` and `v2` ran side by side on each server, and `v1` on four of them.
+**With two stress tests, on five servers at the same time.** Each one had 25 runs, with eight clients per run.
 
-- **25 runs with mixed load,** eight clients each: 178 million requests, and every answer was checked against what the clients had written.
-- **798 kills** in the runs with a disk mode, and 96 more in a second round of 75 minutes.
+| | The night: 13 hours | The day: 4 hours |
+|---|---:|---:|
+| Requests | **765 million** | **178 million** |
+| Answers checked | **843 million** | **188 million** |
+| Requests to `v2` alone | 426 million | 98 million |
+| Crashes | **0** | **0** |
+
+- **Every answer was checked** against what the clients had written. In the night, a third of the items in the runs with streams and point-in-time recovery was never rewritten, so their data was 12 hours old at the end.
+- **The night was the endurance test,** with an earlier version of `v2`. Two of its 25 runs ended early, one with `v1` and one with `v2`: the test found half a transaction after a forced restart in `wal` mode. See "One known gap" below.
+- **The day was the final test,** with all fixes from the night. All 25 runs passed. The numbers below are from the day.
 - **456 fresh starts** for the numbers with 1, 2, 4 and 8 CPUs.
 - **More than 1,800 rounds of a small test suite.**
-- **The servers:** ARM, 16 CPUs each (AWS Graviton4). Every floci had its own limit of CPUs and memory, the same for all versions.
+- **The servers:** ARM, 16 CPUs each (AWS Graviton4). Every floci had its own limit of CPUs and memory. In the test by day it was the same for all versions.
 
 ## What came out?
 
@@ -100,7 +108,7 @@ The table shows a running floci, two hours each, the start is not included. 1 CP
 | `persistent`, 2,000 items, one file for all tables | 77 | **327** |
 | `persistent`, 2,000 items, one file per table | 10 | **31** |
 
-**The start after a kill,** 250,000 items, one file per table, 1 CPU. The time is the median until floci answers again, the memory is the peak of the whole run with its restarts:
+**The start after a forced restart,** 250,000 items, one file per table, 1 CPU. The time is the median until floci answers again, the memory is the peak of the whole run with its restarts:
 
 | | `main` | `v2` |
 |---|---:|---:|
@@ -115,7 +123,7 @@ The table shows a running floci, two hours each, the start is not included. 1 CP
 
 > [!IMPORTANT]
 > **Open question: which of these modes matter, and what should they promise?**
-> For example, whether `wal` has to keep a transaction whole after a kill, and whether point-in-time recovery is expected to work well with it.
+> For example, whether `wal` has to keep a transaction whole after a forced restart, and whether point-in-time recovery is expected to work well with it.
 > The answer decides what is adjusted first.
 
 ### How does it work?
@@ -167,32 +175,38 @@ No answer is changed, except in the first commit: a stream record of a `PutItem`
 - **One contract for both:** `DynamoDbTableItemsTest` and the index tests are run for each engine and compared with a sorted list.
 - **Concurrency:** in `DynamoDbEngineStressTest`, writers, readers and stream readers share a table, and every writer knows what the table must hold.
 - **Point-in-time recovery:** weeks of random writes on a clock moved by the test, and a restore to every moment in between.
-- **Changing the engine:** 20 cases of saving with one engine and opening with the other, some of them after the process was killed.
+- **Changing the engine:** 20 cases of saving with one engine and opening with the other, some of them after a forced restart.
 - **Not covered:** real AWS.
 
 ### What happens when the plug is pulled?
 
-- ✓ The native image with `v2` was killed 362 times on purpose (`docker kill -s KILL`).
-- ✓ Each time, eight clients were in the middle of their reads and writes.
-- ✓ After each restart, the data was compared with what the clients knew.
+By default, floci keeps everything in memory. The storage modes `persistent`, `hybrid` and `wal` also save to disk, so that the data is still there after a restart.
 
-| Storage mode | Kills | What must be there after the restart | Wrong answers |
+**So the plug was pulled on purpose:** floci was stopped without a warning (`docker kill -s KILL`), while eight clients were reading and writing, and started again. Then the data was compared with what the clients knew.
+
+| Forced restarts | The night | The day | The start test, 75 minutes |
+|---|---:|---:|---:|
+| All engines | 7,392 | 798 | 96 |
+| `v2` alone | 2,581 | 266 | 96 |
+
+The results of `v2` in the final test and the start test:
+
+| Storage mode | Forced restarts | What must be there after the restart | Wrong answers |
 |---|---:|---|---:|
 | `persistent` | 234 | every confirmed write | **0** |
 | `wal` | 64 | every confirmed write | **0** |
 | `hybrid` | 64 | everything except the last writes, which are saved a little later | **0** |
 
-- ✓ A write that was running at the kill is there or not, but never as a broken mix.
-- ✓ In all runs, 188 million requests were sent and 208 million answers compared. 109 million of the requests went to `v2`.
+- ✓ A write that was running at that moment is there or not, but never as a broken mix.
 - ✓ No server was harmed permanently.
 
-**One known gap: a kill can leave half a transaction.**
+**One known gap: a forced restart can leave half a transaction.**
 
 - It is not new: the code that saves a transaction is the one of `main`, and it is not changed here.
-- In `persistent` with one file per table, it happened once in 117 kills of `main`, three times in 117 of `v1`, and not in 117 of `v2`.
-- In `wal`, it was seen in earlier, longer runs with older code: once in 1,026 kills with `v2`, and once in 172 with `v1`.
+- In `persistent` with one file per table, it happened once in 117 restarts of `main`, three times in 117 of `v1`, and not in 117 of `v2`.
+- In `wal`, it was seen in the night, with the earlier version: once in 1,026 restarts of `v2`, and once in 172 of `v1`.
 
-**Not covered: a power cut of the whole machine.** The kill ends floci, and the operating system lives on.
+**Not covered: a power cut of the whole machine.** Only floci was stopped, and the operating system lived on.
 
 ### How to repeat the memory numbers?
 
