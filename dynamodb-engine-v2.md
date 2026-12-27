@@ -8,8 +8,21 @@ The interface alone shows no reason to exist, and the engine alone has no place 
 Here the whole idea can be judged at once: seven commits, each one builds, and most of the lines are new files behind a switch.
 
 - **An item takes a third of the memory or less.** 250,000 items are 662 MiB of living data instead of 1,930.
-- **Bytes compress well, objects do not.** That is why old versions, backups and the records of disabled streams get small too.
+- **Bytes are small, and they compress well. Objects do neither.** Old versions and backups take four times less as plain bytes. The records of disabled streams are compressed, and take 16 times less.
+- **A container with 2 GB takes more than 1,000,000 items instead of about 125,000,** when a table is filled until floci gives up. With default settings, items of 1.3 KB and three indexes.
 - **The garbage collector has little to walk through.** Today it takes more than half of the time while a table is filled.
+
+## How was it measured?
+
+**With a stress test of four hours, on five servers at the same time.** `main` and `v2` ran side by side on each server, and `v1` on four of them.
+
+- **25 runs with mixed load,** eight clients each: 178 million requests, and every answer was checked against what the clients had written.
+- **798 kills** in the runs with a disk mode, and 96 more in a second round of 75 minutes.
+- **456 fresh starts** for the numbers with 1, 2, 4 and 8 CPUs.
+- **More than 1,800 rounds of a small test suite.**
+- **The servers:** ARM, 16 CPUs each (AWS Graviton4). Every floci had its own limit of CPUs and memory, the same for all versions.
+
+## What came out?
 
 **Four hours of mixed reads and writes in `memory` mode.**
 Release builds of the native image on ARM, 1 CPU each, and the same memory limit for both in every row: 8, 8, 24, 40 and 24 GB.
@@ -56,12 +69,12 @@ About 5% is what this collector aims for. `v2` reaches it, `main` cannot with a 
 ### What does the flag give?
 
 - **Less memory for items,** see above.
-- **Less memory for history.** An old version kept by point-in-time recovery takes 2 KB instead of 9 KB, an item in a backup 1.6 KB instead of 6.7 KB. These two were measured earlier, with older code.
+- **Less memory for history.** An old version kept by point-in-time recovery takes 2 KB instead of 9 KB, an item in a backup 1.6 KB instead of 6.7 KB. These are plain bytes, not compressed.
 - **Faster large reads from memory.** Counting 800 items needs four times less CPU, a Query of 19 items about 20% less.
 
 ### What changes without the flag?
 
-- **Less memory after a table is deleted or its stream is disabled.** The stream stays readable for 24 hours, as on AWS, and these records are compressed now.
+- **Less memory after a table is deleted or its stream is disabled.** The stream stays readable for 24 hours, as on AWS, and these records are compressed now: 60,000 records of 60 deleted tables take 18 MiB instead of 284.
 - **A small fix for stream records,** see AWS Compatibility.
 - **The items are kept as before.** The code moved to the package `v1`, behind an interface.
 
